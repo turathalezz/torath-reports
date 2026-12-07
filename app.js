@@ -276,6 +276,7 @@
       h('a', { class: 'tile', href: '#/dash' }, h('b', null, 'اللوحات'), h('span', null, isOwner() ? 'الإدارات والملاحظات' : 'المؤشرات والردود')),
       isOwner() ? h('a', { class: 'tile hl', href: '#/review' }, h('b', null, 'المراجعة الأسبوعية'), h('span', null, 'للاجتماع')) : null,
       h('a', { class: 'tile', href: '#/goals' }, h('b', null, 'أهداف الأسبوع'), h('span', null, isOwner() ? 'كل الإدارات' : 'اكتب وقيّم أهداف إدارتك')),
+      h('a', { class: 'tile', href: '#/tasks' }, h('b', null, 'حصر المهام'), h('span', null, isOwner() ? 'مهام كل إدارة وموظف' : 'مهامك اليومية والأسبوعية والشهرية')),
       isOwner() ? h('a', { class: 'tile', href: '#/owner' }, h('b', null, 'لوحة المالك'), h('span', null, 'كل الإدارات')) : null,
       isOwner() ? h('a', { class: 'tile', href: '#/reports' }, h('b', null, 'جدول وتصدير'), h('span', null, 'Excel وطباعة')) : null));
     show(parts);
@@ -353,6 +354,7 @@
       fields.push({ q, get: fd.get });
       return h('div', { class: 'q' }, h('label', { class: 't' }, q.title, /أكثر من اختيار/.test(q.type) ? h('span', { class: 'hint' }, ' (تقدر تختار أكثر من واحد)') : null), fd.el);
     });
+    const goals = !editRec && f.period ? reportGoals(sheet, f.period) : null;
     const btn = h('button', { class: 'btn', type: 'submit' }, editRec ? 'حفظ التعديل' : 'إرسال التقرير');
     const submit = async e => {
       e.preventDefault();
@@ -367,8 +369,9 @@
           go('#/rec/' + enc(sheet) + '/' + rec.row + '/' + enc(rec.ref));
           return;
         }
-        const r = await api('submit', { sheet, answers });
+        const r = await api('submit', { sheet, answers, goals: goals ? goals.get() : null });
         store.del(draftKey);
+        if (goals) goals.clear();
         const recent = [sheet].concat((store.get('recent') || []).filter(x => x !== sheet)).slice(0, 6);
         store.set('recent', recent);
         rec = { sheet, dept: f.dept, form: f.form, ref: r.ref, row: r.row, date: r.date, emp: r.emp, values: {} };
@@ -379,7 +382,102 @@
     show(h('a', { class: 'back', href: editRec ? 'javascript:history.back()' : '#/new' }, 'رجوع'),
       h('div', { class: 'head' }, h('div', null, h('h1', null, f.form), h('p', null, f.dept + (editRec ? ' · تعديل #' + editRec.ref : '')))),
       draft && Object.values(draft).some(v => !isEmpty(v)) ? h('div', { class: 'pill warn' }, 'رجّعت لك المسودة اللي ما انرسلت') : null,
-      h('form', { onsubmit: submit }, h('div', { class: 'card' }, qs), h('div', { class: 'actions' }, btn)));
+      h('form', { onsubmit: submit }, goals ? goals.el : null, h('div', { class: 'card' }, qs), h('div', { class: 'actions' }, btn)));
+  }
+
+  /* ---------- أهداف التقرير والمهام (مع اليومي والأسبوعي والشهري) ---------- */
+  const FREQ_LABEL = { 'يومي': 'المهام اليومية', 'أسبوعي': 'المهام الأسبوعية', 'شهري': 'المهام الشهرية' };
+  const PERIOD_WORD = { 'يومي': 'يوم', 'أسبوعي': 'أسبوع', 'شهري': 'شهر' };
+  function reportGoals(sheet, kind) {
+    const key = 'goals_' + sheet;
+    const st = Object.assign({ rate: {}, note: {}, add: [''] }, store.get(key) || {});
+    if (!st.add.length) st.add = [''];
+    const keep = () => store.set(key, st);
+    const el = h('div', { class: 'card goalsbox' }, h('p', { class: 'muted small' }, 'جاري تحميل أهدافك…'));
+    let c = null;
+    const perLabel = p => kind === 'يومي' ? niceDay(p) : kind === 'شهري' ? 'شهر ' + p.slice(5) + '/' + p.slice(0, 4) : 'أسبوع ' + p.slice(8) + '/' + p.slice(5, 7);
+    const draw = () => {
+      const pend = c.pending.map(g => {
+        const note = h('input', { class: 'in sm', placeholder: 'وش السبب؟ (اختياري)', value: st.note[g.id] || '', oninput: e => { st.note[g.id] = e.target.value; keep(); } });
+        return h('div', { class: 'goal' },
+          h('div', { class: 'gtext' }, h('b', null, g.text), h('small', { class: 'muted' }, perLabel(g.period) + (kind === 'أسبوعي' && g.by ? ' · ' + g.by : ''))),
+          h('div', { class: 'chips' }, c.rates.map(r => h('button', { type: 'button', class: 'chip sm' + (st.rate[g.id] === r ? ' on ' + RATE_CLASS[r] : ''),
+            onclick: () => { st.rate[g.id] = st.rate[g.id] === r ? '' : r; keep(); draw(); } }, r))),
+          st.rate[g.id] && st.rate[g.id] !== 'تحقق' ? note : null);
+      });
+      const adds = st.add.map((v, i) => h('div', { class: 'row' },
+        h('input', { class: 'in grow', placeholder: 'هدف ' + (i + 1), value: v, oninput: e => { st.add[i] = e.target.value; keep(); } }),
+        st.add.length > 1 ? h('button', { type: 'button', class: 'linkbtn danger', onclick: () => { st.add.splice(i, 1); keep(); draw(); } }, 'شيل') : null));
+      fill(el,
+        c.tasks.length ? h('details', { class: 'tasksref' }, h('summary', null, h('b', null, FREQ_LABEL[kind] + ' (' + c.tasks.length + ')'), h('small', { class: 'muted' }, ' للمرجع')),
+          h('ol', null, c.tasks.map(t => h('li', null, t.text, t.details ? h('small', { class: 'muted' }, ' — ' + t.details) : null)))) : null,
+        pend.length ? [h('h3', { class: 'sub' }, 'أهدافك من ال' + PERIOD_WORD[kind] + ' اللي قبل: وش تحقق؟'), pend] : null,
+        h('h3', { class: 'sub' }, c.label + ' ', h('small', { class: 'muted' }, '(' + perLabel(c.next) + ')')),
+        adds,
+        h('button', { type: 'button', class: 'btn ghost sm', onclick: () => { st.add.push(''); keep(); draw(); el.querySelectorAll('input.grow')[st.add.length - 1].focus(); } }, '+ هدف ثاني'));
+    };
+    api('formCtx', { sheet }).then(x => { c = x; if (c.kind) draw(); else el.remove(); }).catch(() => { el.remove(); });
+    return {
+      el,
+      get: () => c ? {
+        rate: c.pending.filter(g => st.rate[g.id]).map(g => ({ id: g.id, rate: st.rate[g.id], note: st.note[g.id] || '' })),
+        add: st.add.map(x => x.trim()).filter(Boolean)
+      } : null,
+      clear: () => store.del(key)
+    };
+  }
+
+  /* ---------- حصر المهام ---------- */
+  async function pageTasks() {
+    setTab('home');
+    await getMeta();
+    show(h('div', { class: 'loading' }, 'جاري التحميل…'));
+    let d;
+    try { d = await api('tasks'); } catch (e) { return show(errorBox(e)); }
+    let dept = d.depts.indexOf(store.get('tasksDept')) >= 0 ? store.get('tasksDept') : d.depts[0];
+    const save = async (body, btn) => {
+      if (btn) btn.disabled = true;
+      try { d = await api('taskSave', body); draw(); toast('انحفظ'); } catch (e) { toast(e.message, true); if (btn) btn.disabled = false; }
+    };
+    const staffOf = dp => d.staff.filter(x => x.depts.indexOf(dp) >= 0).map(x => x.name);
+    const empSel = (dp, v) => { const el = h('select', { class: 'in' }, h('option', { value: '' }, 'كل الإدارة'), staffOf(dp).map(n => h('option', { value: n }, n))); el.value = v || ''; return el; };
+    const freqSel = v => { const el = h('select', { class: 'in' }, d.freqs.map(x => h('option', { value: x }, x))); el.value = v; return el; };
+    const editor = (t, onDone) => {
+      const text = h('input', { class: 'in', value: t.text || '', placeholder: 'المهمة' });
+      const det = h('input', { class: 'in', value: t.details || '', placeholder: 'تفاصيل أو وقتها (اختياري)' });
+      const emp = empSel(t.dept, t.emp), fq = freqSel(t.freq);
+      const ok = e => { e.preventDefault(); save({ id: t.id, dept: t.dept, emp: emp.value, freq: fq.value, text: text.value, details: det.value }, e.submitter || null); };
+      return h('form', { class: 'taskedit', onsubmit: ok }, text, det, h('div', { class: 'row' }, fq, emp),
+        h('div', { class: 'row' }, h('button', { class: 'btn sm', type: 'submit' }, t.id ? 'حفظ' : 'إضافة'), onDone ? h('button', { type: 'button', class: 'btn ghost sm', onclick: onDone }, 'إلغاء') : null));
+    };
+    const taskRow = (t, i) => {
+      const row = h('div', { class: 'task' },
+        h('span', { class: 'tn' }, i + 1),
+        h('div', { class: 'grow' }, h('div', null, t.text, t.emp ? h('span', { class: 'pill' }, t.emp) : null), t.details ? h('small', { class: 'muted' }, t.details) : null),
+        d.canEdit ? h('div', { class: 'row small no-print' },
+          h('button', { type: 'button', class: 'linkbtn', onclick: () => row.replaceWith(editor(t, draw)) }, 'تعديل'),
+          h('button', { type: 'button', class: 'linkbtn danger', onclick: async () => { if (await confirmBox('حذف المهمة؟', t.text, 'احذف', true)) save({ id: t.id, del: true }); } }, 'حذف')) : null);
+      return row;
+    };
+    const draw = () => {
+      const mine = d.tasks.filter(t => t.dept === dept);
+      show(h('a', { class: 'back', href: '#/' }, 'الرئيسية'),
+        h('div', { class: 'head' }, h('div', null, h('h1', null, 'حصر المهام'), h('p', null, d.canEdit ? 'مرجع مهام كل إدارة وكل موظف' : 'مهام إدارتك')),
+          h('button', { class: 'btn light sm no-print', onclick: () => { document.querySelectorAll('details').forEach(x => { x.open = true; }); window.print(); } }, 'طباعة')),
+        d.depts.length > 1 ? h('div', { class: 'chips no-print', style: 'margin-bottom:12px' }, d.depts.map(x => h('button', { type: 'button', class: 'chip sm' + (x === dept ? ' on' : ''),
+          onclick: () => { dept = x; store.set('tasksDept', x); draw(); } }, shortDept(x) + ' (' + d.tasks.filter(t => t.dept === x).length + ')'))) : null,
+        d.canEdit ? h('p', { class: 'small muted no-print' }, 'المهمة بدون اسم موظف تخص كل الإدارة. الموظف يشوف مهامه فوق تقريره كمرجع، والأهداف يكتبها ويقيّمها في التقرير نفسه.') : null,
+        !d.depts.length ? h('p', { class: 'muted' }, 'ما لك إدارة مسجلة. كلم المالك.') : null,
+        d.depts.length ? d.freqs.map(fq => {
+          const arr = mine.filter(t => t.freq === fq);
+          const emps = [''].concat(staffOf(dept)).filter(n => arr.some(t => t.emp === n));
+          return h('div', { class: 'card tasks' }, h('h2', null, FREQ_LABEL[fq], h('small', { class: 'muted' }, ' ' + arr.length)),
+            arr.length ? emps.map(n => { const a = arr.filter(t => t.emp === n); return [emps.length > 1 ? h('h3', { class: 'sub' }, n || 'كل الإدارة') : null, a.map(taskRow)]; })
+              : h('p', { class: 'muted small' }, 'ما فيه مهام'),
+            d.canEdit ? h('details', { class: 'no-print' }, h('summary', { class: 'small' }, '+ مهمة ' + fq + 'ة'), editor({ dept, freq: fq, emp: '' })) : null);
+        }) : null);
+    };
+    draw();
   }
 
   /* ---------- سجل الملاحظات ---------- */
@@ -1058,6 +1156,21 @@
     drawCtrl(); load();
   }
 
+  // نسبة تحقق الأهداف اللي كتبها كل موظف في تقاريره اليومية والأسبوعية والشهرية
+  function goalStatsSec(d, okDept, T) {
+    const rows = (d.goalStats || []).filter(x => okDept(x.dept));
+    const pct = x => { const n = x.done + x.part + x.miss; return n ? Math.round((x.done + x.part / 2) * 100 / n) + '%' : '—'; };
+    return h('div', { class: 'sec' }, h('h2', null, 'أهداف التقارير ' + T),
+      h('p', { class: 'small muted' }, 'الأهداف اللي يكتبها كل موظف في تقريره للفترة الجاية، ويقيّمها في التقرير اللي بعده. الجزئي يُحسب نص.'),
+      rows.length ? h('div', { class: 'scroll' }, h('table', { class: 'tbl' },
+        h('thead', null, h('tr', null, ['الإدارة', 'الموظف', 'التقرير', 'الأهداف', 'تحقق', 'جزئي', 'ما تحقق', 'ما تقيّم', 'النسبة'].map(x => h('th', null, x)))),
+        h('tbody', null, rows.map(x => [h('tr', null,
+          h('td', null, shortDept(x.dept)), h('td', null, x.emp || '—'), h('td', null, x.kind), h('td', null, x.total),
+          h('td', null, x.done), h('td', null, x.part), h('td', { class: x.miss ? 'bad' : '' }, x.miss), h('td', null, x.total - x.done - x.part - x.miss), h('td', null, h('b', null, pct(x)))),
+          x.misses.length ? h('tr', { class: 'sub' }, h('td', { colspan: 9 }, h('small', { class: 'muted' }, 'ما تحقق: ' + x.misses.join(' · ')))) : null]))))
+        : h('p', { class: 'muted small' }, 'ما انكتبت أهداف في التقارير ' + (T === 'الأسبوع' ? 'هذا الأسبوع' : 'في الفترة')));
+  }
+
   function renderReview(body, d, st, persist, weekMode) {
     const redraw = () => { persist(); renderReview(body, d, st, persist, weekMode); };
     const T = weekMode ? 'الأسبوع' : 'الفترة';
@@ -1132,6 +1245,7 @@
           weekMode && goalList(d.goals.prevUnmet, dept) ? h('details', null, h('summary', { class: 'small' }, 'ما تحقق الأسبوع اللي قبل'), goalList(d.goals.prevUnmet, dept)) : null,
           weekMode && goalList(d.goals.next, dept) ? h('details', null, h('summary', { class: 'small' }, 'أهداف الأسبوع الجاي'), goalList(d.goals.next, dept)) : null)),
         h('a', { class: 'btn ghost sm no-print', href: '#/goals/' + d.week, style: 'margin-top:8px' }, 'فتح صفحة الأهداف')),
+      goalStatsSec(d, okDept, T),
       block('المشاكل (من خانة «المشاكل» في التقارير)', d.problems, x => itemRow(d.problems, x), x => okDept(x.dept), 'ما فيه مشاكل مسجلة هذا الأسبوع'),
       block('الاحتياجات (من خانة «وش أحتاج»)', d.needs, x => itemRow(d.needs, x), x => okDept(x.dept), 'ما فيه احتياجات مسجلة هذا الأسبوع'),
       block('الملاحظات والشكاوى', d.notes, noteRow, okNote, 'ما فيه ملاحظات هذا الأسبوع'),
@@ -1167,6 +1281,7 @@
         case 'reports': return await pageReports();
         case 'goals': return await pageGoals(parts[1]);
         case 'review': return await pageReview(parts[1]);
+        case 'tasks': return await pageTasks();
         case 'sent': return go('#/');
         default: return await pageHome();
       }
